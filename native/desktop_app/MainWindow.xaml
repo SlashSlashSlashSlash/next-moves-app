@@ -76,17 +76,9 @@
               <TextBox x:Name="SearchBox" Width="280" Padding="8,5" Margin="0,0,10,0"
                        TextChanged="FilterChanged" ToolTip="Search headlines, bodies, or sources" />
               <ComboBox x:Name="KindFilterCombo" Width="165" Margin="0,0,10,0" Padding="8,5"
-                        SelectionChanged="FilterChanged">
-                <ComboBoxItem Content="All Dispatches" IsSelected="True" Tag="ALL" />
-                <ComboBoxItem Content="AI Predictions Only" Tag="AI_PREDICTION" />
-                <ComboBoxItem Content="Unconfirmed Wires Only" Tag="UNCONFIRMED_WIRE" />
-              </ComboBox>
+                        SelectionChanged="FilterChanged" />
               <ComboBox x:Name="LikelihoodFilterCombo" Width="140" Margin="0,0,10,0" Padding="8,5"
-                        SelectionChanged="FilterChanged">
-                <ComboBoxItem Content="Any Likelihood" IsSelected="True" Tag="0" />
-                <ComboBoxItem Content=">= 50% Likely" Tag="50" />
-                <ComboBoxItem Content=">= 65% Likely" Tag="65" />
-              </ComboBox>
+                        SelectionChanged="FilterChanged" />
               <TextBlock x:Name="SwarmSummaryText" VerticalAlignment="Center"
                          FontFamily="{StaticResource MonoFont}" FontSize="11" Foreground="#5B21B6"
                          Text="Swarm: 9 nodes · Subswarm: 0 tickers" />
