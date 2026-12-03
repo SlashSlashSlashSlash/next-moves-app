@@ -1,0 +1,6 @@
+{
+  "name": "Vigilant Vector",
+  "description": "Non-trading adaptive world predictor combining 65% real-time graph microstructure ML with 35% national geopolitical context and Google Meet emergency alerts.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

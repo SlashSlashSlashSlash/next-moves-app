@@ -1,0 +1,25 @@
+{
+  "appId": "com.nextmoves.desktop",
+  "portableZeroInstall": true,
+  "tradeExecutionEnabled": false,
+  "permissions": {
+    "filesystem": ["agent_memory/", "local_offline_db"],
+    "camera": false,
+    "microphone": false,
+    "systemRegistryWrite": false,
+    "allowedHosts": [
+      "127.0.0.1",
+      "data-api.binance.vision",
+      "api.exchange.coinbase.com",
+      "api.kraken.com",
+      "api.open-meteo.com",
+      "news.google.com",
+      "api.gdeltproject.org",
+      "api.reliefweb.int"
+    ]
+  },
+  "governor": {
+    "maxResidentMemoryMb": 256,
+    "allowOnlineLlms": false
+  }
+}

@@ -1,0 +1,877 @@
+add some more countries and make the desk real
+Additional Keyless News & Crisis Source Categories
+GDELT DOC 2.0 API: Keyless JSON/ARTLIST/TIMELINE queries across global news, updated roughly every 15 minutes. Filter by country/topic keywords and time spans, while pacing requests to avoid rate limits.
+Google News RSS (news.google.com/rss/search): Keyless XML search feeds per country, conflict/security term, or shipping/energy chokepoint, parsed locally with xml.etree.ElementTree or feedparser.
+Broadcaster & Wire RSS Feeds: Public world/business/security RSS feeds from broadcasters and outlets that still publish active feeds (such as BBC World/Business RSS).
+Humanitarian & Crisis Feeds (ReliefWeb API / RSS): UN OCHA crisis reports and disaster/conflict updates via public endpoints (note: ReliefWeb requires an approved appname query parameter rather than a paid API key, and enforces usage limits).
+Central Bank, Energy & Maritime/Infrastructure Feeds: Public RSS/Atom/JSON bulletins from central banks, energy agencies, and port/grid status pages—useful for tying geopolitical or supply-chain pressure directly to graph and RVOL moves.
+Multi-Source Collector & Deduplicator (Python Demo)
+Because free keyless feeds overlap heavily and carry different latency and trust profiles, weight each source by reliability and deduplicate near-identical headlines before scoring news_pressure:
+Python
+import hashlib
+import re
+import time
+import urllib.parse
+import urllib.request
+import xml.etree.ElementTree as ET
+from dataclasses import dataclass
+@dataclass
+class NewsEvent:
+source: str
+country: str
+title: str
+url: str
+timestamp: float
+source_weight: float
+urgency: float
+fingerprint: str
+SOURCE_RELIABILITY = {
+"gdelt_doc": 0.85,
+"google_news_rss": 0.75,
+"bbc_world_rss": 0.85,
+"reliefweb": 0.90,
+}
+HIGH_URGENCY_TERMS = {
+"war": 0.35,
+"strike": 0.30,
+"missile": 0.35,
+"sanction": 0.25,
+"embargo": 0.30,
+"blockade": 0.35,
+"attack": 0.30,
+"escalation": 0.25,
+"ceasefire": 0.20,
+"emergency": 0.25,
+}
+def compute_urgency(title: str, country: str) -> float:
+text = title.lower()
+score = 0.15
+for term, weight in HIGH_URGENCY_TERMS.items():
+if re.search(rf"\b{re.escape(term)}\b", text):
+score += weight
+if country and country.lower() in text:
+score += 0.20
+return min(1.0, score)
+def make_fingerprint(title: str) -> str:
+normalized = re.sub(r"[^a-z0-9 ]+", "", title.lower()).strip()
+return hashlib.sha256(normalized.encode("utf-8")).hexdigest()[:16]
+def fetch_rss_events(url: str, source_name: str, country: str, timeout: float = 6.0) -> list[NewsEvent]:
+req = urllib.request.Request(url, headers={"User-Agent": "ScottSignalEngine/1.0"})
+with urllib.request.urlopen(req, timeout=timeout) as resp:
+xml_bytes = resp.read()
+Code
+root = ET.fromstring(xml_bytes)
+events: list[NewsEvent] = []
+now = time.time()
+rel = SOURCE_RELIABILITY.get(source_name, 0.70)
+
+for item in root.findall(".//item"):
+    title_el = item.find("title")
+    link_el = item.find("link")
+    if title_el is None or not title_el.text:
+        continue
+    title = title_el.text.strip()
+    link = link_el.text.strip() if (link_el is not None and link_el.text) else ""
+    urg = compute_urgency(title, country)
+    events.append(
+        NewsEvent(
+            source=source_name,
+            country=country,
+            title=title,
+            url=link,
+            timestamp=now,
+            source_weight=rel,
+            urgency=urg,
+            fingerprint=make_fingerprint(title),
+        )
+    )
+return events
+def build_keyless_feeds(country: str) -> list[tuple[str, str]]:
+q = urllib.parse.quote_plus(f"{country} (war OR conflict OR security OR oil OR sanctions)")
+return [
+("google_news_rss", f"https://news.google.com/rss/search?q={q}&hl=en-US&gl=US&ceid=US:en"),
+("bbc_world_rss", "https://feeds.bbci.co.uk/news/world/rss.xml"),
+]
+class MultiSourceNewsPool:
+"""Collects, deduplicates, decays, and scores news pressure across multiple keyless feeds."""
+Code
+def __init__(self, half_life_secs: float = 1800.0):
+    self.half_life_secs = half_life_secs
+    self.seen_fingerprints: set[str] = set()
+    self.events: list[NewsEvent] = []
+
+def ingest(self, new_events: list[NewsEvent]) -> int:
+    added = 0
+    for ev in new_events:
+        if ev.fingerprint in self.seen_fingerprints:
+            continue
+        self.seen_fingerprints.add(ev.fingerprint)
+        self.events.append(ev)
+        added += 1
+    return added
+
+def news_pressure(self, country: str, now: float | None = None) -> float:
+    ts = time.time() if now is None else now
+    total = 0.0
+    for ev in self.events:
+        age = max(0.0, ts - ev.timestamp)
+        decay = 0.5 ** (age / self.half_life_secs)
+        country_mult = 1.4 if ev.country.upper() == country.upper() else 0.7
+        total += ev.urgency * ev.source_weight * decay * country_mult
+    return max(0.0, min(1.0, total))
+Wiring Into Your 5-Second Rank & Binary Loop
+Poll on Separate Cadences: Run fast graph/RVOL ticks continuously, while polling RSS/GDELT/crisis feeds on staggered intervals (e.g., every 30–120 seconds) so external endpoints are never hammered.
+Pass news_pressure Into pack_u64 & predict: The combined news_pressure score (0.0 to 1.0) feeds directly into the news bit slice of your 64-bit state word and your multi-layer/swarm weights.
+Boost Matching Country Items Every 5 Seconds: When rank_every_5s(country_filter=selected_country) runs, events matching selected_country with high urgency * source_weight rise to the top of the list.
+To give your non-trading adaptive engine broad, API-keyless, multi-angle coverage across geopolitical shocks, conflict updates, energy/shipping chokepoints, and breaking world headlines, layer multiple independent public feeds into one unified ingestion pipeline and feed them into your 5-second country-filtered importance ranker.
+1. API-Keyless News & Geopolitical Feed Categories
+Source Layer	Keyless Endpoint / Feed Pattern	What It Captures	Best Role in Your Engine
+GDELT DOC 2.0 API	[https://api.gdeltproject.org/api/v2/doc/doc?query=...&mode=artlist&format=json](https://api.gdeltproject.org/api/v2/doc/doc?query=...&mode=artlist&format=json)	Global print, broadcast, and web news across 100+ languages	Narrative velocity & rapid headline surge detection
+Google News Search RSS	[https://news.google.com/rss/search?q=](https://news.google.com/rss/search?q=){COUNTRY}+AND+(war+OR+conflict+OR+military+OR+sanctions+OR+energy)&hl=en-US&gl=US&ceid=US:en	Aggregated breaking headlines filtered to any chosen country and keyword set	Country-picker targeted alerts without API keys
+United Nations News RSS	[https://news.un.org/feed/subscribe/en/news/all/rss.xml](https://news.un.org/feed/subscribe/en/news/all/rss.xml) (plus region-specific UN feeds)	Security Council briefings, humanitarian alerts, sanctions, and official diplomatic updates	High-authority baseline to confirm major escalations
+Defense & Conflict RSS Feeds	Long War Journal (longwarjournal.org/feed), Geopolitical Futures ([geopoliticalfutures.com/feed](https://geopoliticalfutures.com/feed)), Conflict Monitors RSS	Military movements, regional conflict analysis, strategic chokepoint developments	Deep conflict severity scoring
+Major Wire / World RSS	BBC World (feeds.bbci.co.uk/news/world/rss.xml), Al Jazeera ([aljazeera.com/xml/rss/all.xml](https://aljazeera.com/xml/rss/all.xml)), DW World ([rss.dw.com/xml/rss-en-world](https://rss.dw.com/xml/rss-en-world))	Fast international and Middle East / regional breaking coverage	Cross-source corroboration (boosts score when 2+ outlets report the same event)
+Physical / Infrastructure Anomalies	USGS Earthquake GeoJSON (earthquake.usgs.gov/earthquakes/feed/v1.0/summary/4.5_day.geojson), NASA FIRMS public feeds	Major seismic events and thermal/infrastructure anomalies	Non-news physical shock confirmation alongside RVOL spikes
+2. Multi-Source Fusion & Corroboration Mechanics
+When multiple keyless sources run simultaneously, deduplicate overlapping headlines and reward cross-source confirmation so a single noisy feed cannot flip your model's stance:
+Deduplication Signature: Normalize titles (lowercase, strip punctuation/stopwords) and compute token overlap (Jaccard similarity). If two items share >60% keywords within a 30-minute window, merge them into one event cluster and increment corroboration_count.
+Source Authority + Corroboration Multiplier:
+Official / wire feeds (un_news, bbc_world, aljazeera, gdelt) carry distinct base weights.
+Each independent source confirming the same event adds a corroboration boost (1.0 + 0.15 * (corroboration_count - 1)), pushing confirmed national events straight to **index 0** on the next 5-second ranking cycle.
+Direct Feed into the 64-Bit Binary Word & Swarm:
+Write the top ranked item's fused severity (0.0–1.0) into bits 39–32 of your 64-bit pre-prediction binary register and persist it to your self-saving .bin vault.
+3. Python Multi-Source Keyless Aggregator + 5-Second Country Ranker
+This module polls GDELT + Google News RSS + UN News + BBC + Al Jazeera + Defense RSS with zero API keys, deduplicates cross-source stories, filters strictly by your active country, and keeps the single highest-scoring item locked at index 0 every 5 seconds (TRADE_EXECUTION_ENABLED = False).
+Python
+from dataclasses import dataclass, field
+import html
+import math
+import re
+import time
+from typing import Dict, List, Set, Tuple
+import urllib.parse
+import urllib.request
+import xml.etree.ElementTree as ET
+import json
+
+TRADE_EXECUTION_ENABLED = False  # Hard-disabled: never trades
+
+
+@dataclass
+class AggregatedArticle:
+    uid: str
+    title: str
+    summary: str
+    source_name: str
+    source_weight: float
+    published_ts_ms: int
+    tokens: Set[str] = field(default_factory=set)
+    corroborations: int = 1
+    severity: float = 0.0
+    importance: float = 0.0
+
+
+class KeylessMultiNewsAggregator:
+    """Fetches and fuses multiple API-keyless RSS and GDELT feeds,
+    filters by selected country, deduplicates cross-source events,
+    and re-ranks from most to least important every 5 seconds.
+    """
+
+    STATIC_RSS_FEEDS: List[Tuple[str, float, str]] = [
+        ("un_news", 0.95, "https://news.un.org/feed/subscribe/en/news/all/rss.xml"),
+        ("bbc_world", 0.90, "https://feeds.bbci.co.uk/news/world/rss.xml"),
+        ("aljazeera", 0.90, "https://www.aljazeera.com/xml/rss/all.xml"),
+        ("dw_world", 0.85, "https://rss.dw.com/xml/rss-en-world"),
+        ("long_war_journal", 0.85, "https://www.longwarjournal.org/feed"),
+    ]
+
+    ESCALATION_WEIGHTS: Dict[str, float] = {
+        "war": 0.35,
+        "missile": 0.35,
+        "airstrike": 0.35,
+        "strike": 0.28,
+        "invasion": 0.35,
+        "attack": 0.28,
+        "military": 0.22,
+        "navy": 0.20,
+        "drone": 0.24,
+        "sanctions": 0.22,
+        "blockade": 0.30,
+        "emergency": 0.25,
+        "mobilization": 0.30,
+        "ceasefire": 0.20,
+        "oil": 0.18,
+        "strait": 0.22,
+    }
+
+    def __init__(self, country: str = "Saudi Arabia"):
+        self.country = country.strip()
+        self.articles: List[AggregatedArticle] = []
+        self.ranked: List[AggregatedArticle] = []
+        self.last_rank_ms: int = 0
+
+    def set_country(self, country: str) -> None:
+        self.country = country.strip()
+
+    @staticmethod
+    def _tokenize(text: str) -> Set[str]:
+        clean = re.sub(r"[^a-z0-9\s]", " ", text.lower())
+        stop = {"the", "and", "for", "with", "from", "into", "that", "this", "over", "after", "amid"}
+        return {w for w in clean.split() if len(w) > 2 and w not in stop}
+
+    def _score_severity(self, title: str, summary: str) -> float:
+        blob = f"{title} {summary}".lower()
+        score = 0.0
+        for kw, weight in self.ESCALATION_WEIGHTS.items():
+            if kw in blob:
+                score += weight
+        if self.country.lower() in blob:
+            score += 0.30
+        return min(1.0, score)
+
+    def _ingest_raw_item(self, source_name: str, source_weight: float, title: str, summary: str, ts_ms: int) -> None:
+        title_clean = html.unescape(re.sub(r"<[^>]+>", "", title)).strip()
+        sum_clean = html.unescape(re.sub(r"<[^>]+>", "", summary)).strip()
+        if not title_clean:
+            return
+
+        toks = self._tokenize(title_clean)
+        if not toks:
+            return
+
+        # Deduplicate & boost corroboration if another source already reported this story
+        for existing in self.articles[-150:]:
+            union = len(toks | existing.tokens)
+            if union > 0 and (len(toks & existing.tokens) / union) >= 0.58:
+                existing.corroborations += 1
+                existing.source_weight = max(existing.source_weight, source_weight)
+                existing.published_ts_ms = max(existing.published_ts_ms, ts_ms)
+                return
+
+        sev = self._score_severity(title_clean, sum_clean)
+        self.articles.append(
+            AggregatedArticle(
+                uid=f"{source_name}:{ts_ms}:{hash(title_clean)}",
+                title=title_clean,
+                summary=sum_clean[:280],
+                source_name=source_name,
+                source_weight=source_weight,
+                published_ts_ms=ts_ms,
+                tokens=toks,
+                severity=sev,
+            )
+        )
+        if len(self.articles) > 500:
+            self.articles = self.articles[-500:]
+
+    def _fetch_url(self, url: str, timeout: float = 6.0) -> bytes:
+        req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0 (TelemetryRanker/1.0)"})
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            return resp.read()
+
+    def poll_all_keyless_sources(self) -> int:
+        if TRADE_EXECUTION_ENABLED:
+            raise RuntimeError("Trading is permanently disabled.")
+
+        now_ms = int(time.time() * 1000)
+        before_count = len(self.articles)
+
+        # 1. Dynamic Google News RSS for active country + conflict/energy keywords
+        q = urllib.parse.quote(f'"{self.country}" (war OR conflict OR military OR attack OR sanctions OR oil)')
+        gnews_url = f"https://news.google.com/rss/search?q={q}&hl=en-US&gl=US&ceid=US:en"
+        feeds = [("google_news_country", 0.88, gnews_url)] + self.STATIC_RSS_FEEDS
+
+        for src_name, src_w, feed_url in feeds:
+            try:
+                raw_xml = self._fetch_url(feed_url)
+                root = ET.fromstring(raw_xml)
+                for item in root.findall(".//item")[:15]:
+                    t_el = item.find("title")
+                    d_el = item.find("description")
+                    self._ingest_raw_item(
+                        source_name=src_name,
+                        source_weight=src_w,
+                        title=t_el.text if t_el is not None and t_el.text else "",
+                        summary=d_el.text if d_el is not None and d_el.text else "",
+                        ts_ms=now_ms,
+                    )
+            except Exception:
+                continue
+
+        # 2. GDELT DOC 2.0 keyless JSON query for active country
+        try:
+            gdelt_q = urllib.parse.quote(f'"{self.country}" (war OR conflict OR military OR strike)')
+            gdelt_url = (
+                f"https://api.gdeltproject.org/api/v2/doc/doc?query={gdelt_q}"
+                "&mode=artlist&maxrecords=15&format=json"
+            )
+            payload = json.loads(self._fetch_url(gdelt_url).decode("utf-8", errors="ignore"))
+            for art in payload.get("articles", []):
+                self._ingest_raw_item(
+                    source_name="gdelt_doc2",
+                    source_weight=0.82,
+                    title=art.get("title", ""),
+                    summary=art.get("domain", ""),
+                    ts_ms=now_ms,
+                )
+        except Exception:
+            pass
+
+        return max(0, len(self.articles) - before_count)
+
+    def rerank_every_5s(self, now_ms: int, live_rvol: float = 1.0, force: bool = False) -> List[AggregatedArticle]:
+        if not force and (now_ms - self.last_rank_ms) < 5_000:
+            return self.ranked
+        self.last_rank_ms = now_ms
+
+        target = self.country.lower()
+        matched: List[AggregatedArticle] = []
+
+        for art in self.articles:
+            haystack = f"{art.title} {art.summary}".lower()
+            if target and target not in haystack:
+                continue
+
+            age_sec = max(0.0, (now_ms - art.published_ts_ms) / 1000.0)
+            freshness = math.exp(-age_sec / 900.0)
+            corr_mult = 1.0 + 0.15 * min(5, art.corroborations - 1)
+            rvol_boost = min(0.25, max(0.0, (live_rvol - 1.0) * 0.08))
+
+            base = (0.50 * art.severity) + (0.25 * art.source_weight) + (0.25 * freshness) + rvol_boost
+            art.importance = round(base * corr_mult, 6)
+            matched.append(art)
+
+        # Strict descending order: top story at index 0 -> least important last
+        matched.sort(key=lambda a: a.importance, reverse=True)
+        self.ranked = matched
+        return self.ranked
+How It Integrates With Your Engine
+5-Second Cycle: Call rerank_every_5s(now_ms, live_rvol) on every tick—it skips work until 5,000 ms have elapsed, then filters by self.country and sorts self.ranked descending so self.ranked[0] is always the highest-priority article.
+35% News Signal Input: Pass aggregator.ranked[0].severity (or normalized importance) directly into your 64-bit fused binary encoder and multi-layer swarm while keeping TRADE_EXECUTION_ENABLED = False.
+PaperOrchestra-Style Win/Fail Review + SKILLS.md + Article Writer
+Instead of letting weight updates and score penalties stay invisible inside .bin bytes, split the post-outcome step into three deterministic stages:
+Win & Fail Reviewer:
+On a Win (error <= tolerance): Records which feature slices (graph, momentum, RVOL, news), lookback tier, and 64-bit state bits aligned with the accurate forecast so those rules get reinforced.
+On a Fail (error > tolerance): Computes exact error magnitude, checks the 64-bit state (pre_u64) and XOR bit shift, identifies which input/weight/gain or news/RVOL condition pushed the prediction off target, and logs the root cause alongside the score subtraction.
+SKILLS.md & PAPER_LOG.md Synthesizer:
+Updates SKILLS.md with concrete learned rules, active WIN_PATTERNS, FAIL_DIAGNOSES, 8-fail rollback status, and current weights/scores.
+Appends structured sections to PAPER_LOG.md (mirroring a research-note workflow) so self-adaptation stays human-readable and persistent across runs.
+Self-Written Articles From Ranked Templates (Zero AI Models):
+Uses statistical/heuristic template scoring (matching current RVOL, country/news pressure, win/fail streak, and top SKILLS.md rule) to fill structured article templates—producing a headline, lead paragraph, win/fail audit note, and broadcast script with zero generative AI models.
+Code Demo: Win/Fail Reviewer + SKILLS.md Writer + Template Article Generator
+Python
+import math
+from dataclasses import dataclass, field
+from pathlib import Path
+@dataclass
+class ArticleSpec:
+name: str
+title_tpl: str
+body_tpl: str
+talk_tpl: str
+weight: float = 1.0
+class OrchestraAdaptiveJournal:
+"""Reviews wins and fails, maintains SKILLS.md + PAPER_LOG.md, and drafts template articles."""
+Code
+FEATURE_NAMES = ["graph_lvl", "momentum", "rvol_norm", "news_norm"]
+
+def __init__(self, tolerance: float = 0.02, skills_file: str = "SKILLS.md", paper_file: str = "PAPER_LOG.md"):
+    self.tolerance = tolerance
+    self.skills_path = Path(skills_file)
+    self.paper_path = Path(paper_file)
+
+    self.weights = [0.40, 0.35, 0.35, 0.25]
+    self.gains = [1.0, 1.0, 1.0, 1.0]
+    self.bias = -0.50
+    self.score = 1.0
+    self.step_count = 0
+
+    self.wins: list[str] = []
+    self.fails: list[str] = []
+    self.articles_bank = [
+        ArticleSpec(
+            "SURGE_REPORT",
+            "{country} [{tier}] Signal {prob:.3f} | RVOL {rvol:.2f}x",
+            "{country} on the {tier} horizon shows RVOL {rvol:.2f}x and news pressure {news:.2f}. "
+            "64-bit state {bits64} produced forecast {prob:.3f}. Latest audit note: {audit_note}.",
+            "Broadcast update for {country}: {tier} window at {rvol:.2f}x RVOL. {audit_note}.",
+        ),
+        ArticleSpec(
+            "AUDIT_DISPATCH",
+            "{country} Model Audit ({tier}) | Score {score:.3f}",
+            "Tracking {country} ({tier}) with RVOL {rvol:.2f}x and forecast {prob:.3f}. "
+            "Self-review summary: {audit_note}.",
+            "On-air review for {country}: forecast sits at {prob:.2f}. {audit_note}.",
+        ),
+    ]
+
+@staticmethod
+def _sigmoid(z: float) -> float:
+    z = max(-16.0, min(16.0, z))
+    return 1.0 / (1.0 + math.exp(-z))
+
+def _diagnose_driver(self, x: list[float], is_win: bool) -> str:
+    # Pick highest-contribution feature to explain what drove the win or fail
+    contribs = [abs(self.weights[i] * self.gains[i] * x[i]) for i in range(4)]
+    top_idx = max(range(4), key=lambda i: contribs[i])
+    top_name = self.FEATURE_NAMES[top_idx]
+    if is_win:
+        return f"Win driven by {top_name} ({x[top_idx]:.2f}) keeping error within {self.tolerance:.3f}"
+    return f"Fail driven by {top_name} ({x[top_idx]:.2f}) over- or under-shooting target"
+
+def review_adapt_and_publish(
+    self,
+    country: str,
+    tier: str,
+    x: list[float],
+    rvol: float,
+    news: float,
+    bits64: str,
+    actual: float,
+    max_iters: int = 35,
+) -> dict:
+    self.step_count += 1
+    pred = self._sigmoid(sum(self.weights[i] * self.gains[i] * x[i] for i in range(4)) + self.bias)
+    err = abs(pred - actual)
+    is_win = err <= self.tolerance
+
+    if is_win:
+        note = self._diagnose_driver(x, is_win=True)
+        self.wins.append(f"Step {self.step_count} [{country}/{tier}]: err={err:.4f} — {note}")
+        self.wins = self.wins[-10:]
+        for spec in self.articles_bank:
+            if spec.name == "SURGE_REPORT":
+                spec.weight = min(3.0, spec.weight + 0.10)
+    else:
+        iters = 0
+        while err > self.tolerance and iters < max_iters:
+            iters += 1
+            excess = err - self.tolerance
+            self.score = max(0.02, self.score - min(0.25, 0.05 + excess * 0.7))
+            lr = 0.35 * (1.0 + excess * 2.5)
+            grad = pred - actual
+            for i in range(4):
+                self.weights[i] = max(0.01, min(3.0, self.weights[i] - lr * grad * self.gains[i] * x[i]))
+                self.gains[i] = max(0.20, min(3.0, self.gains[i] - lr * grad * self.weights[i] * x[i] * 0.5))
+            self.bias = max(-4.0, min(4.0, self.bias - lr * grad))
+            pred = self._sigmoid(sum(self.weights[i] * self.gains[i] * x[i] for i in range(4)) + self.bias)
+            err = abs(pred - actual)
+
+        note = self._diagnose_driver(x, is_win=False) + f" | post_err={err:.4f}"
+        self.fails.append(f"Step {self.step_count} [{country}/{tier}]: {note}")
+        self.fails = self.fails[-10:]
+        for spec in self.articles_bank:
+            if spec.name == "AUDIT_DISPATCH":
+                spec.weight = min(3.0, spec.weight + 0.15)
+
+    self._write_skills_and_paper(country, tier, pred, err, note, bits64)
+
+    chosen = max(self.articles_bank, key=lambda s: s.weight)
+    ctx = {
+        "country": country,
+        "tier": tier,
+        "prob": pred,
+        "rvol": rvol,
+        "news": news,
+        "bits64": bits64,
+        "score": self.score,
+        "audit_note": note,
+    }
+    return {
+        "step": self.step_count,
+        "is_win": is_win,
+        "pred": round(pred, 4),
+        "err": round(err, 5),
+        "score": round(self.score, 4),
+        "audit_note": note,
+        "headline": chosen.title_tpl.format(**ctx),
+        "article": chosen.body_tpl.format(**ctx),
+        "talk_script": chosen.talk_tpl.format(**ctx),
+    }
+
+def _write_skills_and_paper(
+    self,
+    country: str,
+    tier: str,
+    pred: float,
+    err: float,
+    note: str,
+    bits64: str,
+) -> None:
+    win_lines = "\n".join(f"- {w}" for w in self.wins) or "- None yet"
+    fail_lines = "\n".join(f"- {f}" for f in self.fails) or "- None yet"
+
+    self.skills_path.write_text(
+        "\n".join([
+            "# Learned Adaptation Skills (SKILLS.md)",
+            f"STEP: {self.step_count}",
+            f"SCORE: {self.score:.4f}",
+            f"WEIGHTS: {[round(w, 4) for w in self.weights]}",
+            f"GAINS: {[round(g, 4) for g in self.gains]}",
+            "",
+            "## Wins (What Went Right)",
+            win_lines,
+            "",
+            "## Fails (What Went Wrong & Corrections)",
+            fail_lines,
+        ]) + "\n",
+        encoding="utf-8",
+    )
+
+    with self.paper_path.open("a", encoding="utf-8") as fh:
+        fh.write(
+            "\n".join([
+                f"## Entry {self.step_count} — {country} ({tier})",
+                f"- **64-Bit State:** `{bits64}`",
+                f"- **Forecast / Error:** `{pred:.4f}` / `{err:.5f}` (Score: `{self.score:.4f}`)",
+                f"- **Review Finding:** {note}",
+                "",
+            ])
+        )
+How It Fits Your Workflow
+Self-Audit Every Step: Both wins and fails get diagnosed and written into SKILLS.md and PAPER_LOG.md so the agent retains what worked and what failed across runs.
+Zero-AI Article Writing: Template weights shift dynamically based on whether recent steps succeeded or required error-penalty adaptation, drafting headlines, full article paragraphs, and spoken scripts purely from structured state data.
+PaperOrchestra + Win/Fail Post-Mortem Architecture
+In Google Research's PaperOrchestra, scientific synthesis is divided across specialized agents (outline/planning, experiment/data extraction, writing, and peer-review critique). Adapting that pattern into pure classical ML + deterministic template synthesis gives you four non-LLM micro-agents:
+Agent 1 — Win/Fail Forensic Auditor: Compares each settled prediction against the realized move using the 64-bit pre-prediction binary register and the XOR bit-flip mask (pre_bin64 ^ post_bin64).
+On a FAIL (|error| > epsilon): Identifies which exact 64-bit lane drifted most (e.g., RVOL lane surged while News lane stayed flat, or Stance flipped late), subtracts punishment points from score, logs the failure root cause, and increments failure counters on that binary signature.
+On a WIN (|error| <= epsilon): Identifies which exact feature lanes drove the accurate forecast, boosts score, and promotes that 64-bit pattern into the Verified Win Playbook.
+Agent 2 — SKILLS.md Extractor & Rule Updater: Translates accumulated wins and failures into concrete operational rules in SKILLS.md (which 64-bit masks to trust, which lane weights to dampen during high XOR churn, and when the 8-failure rollback fired).
+Agent 3 — Multi-Template Article Composer (Zero AI / Zero LLM): Uses classical ML template-selection weights (updated by win/fail outcomes) to assemble multi-section articles—complete with Headline, Executive Summary, Win/Fail Forensic Breakdown, 64-Bit Binary & RVOL Telemetry, and Next-Move Outlook—from a learned bank of modular paragraph templates.
+Agent 4 — Peer-Review Critique & Self-Check Gate: Validates every generated article against live counters (score, bin64, win_rate, rollbacks, TRADE_EXECUTION_ENABLED == False) before publishing it to the top of your country-ranked feed.
+Win/Fail Review + SKILLS.md + Self-Authored Article Pipeline
+Python Implementation: Win/Fail Forensic Reviewer + SKILLS.md + Template-Learned Article Writer
+This module plugs directly into your 64-bit self-saving binary and multi-layer swarm (TRADE_EXECUTION_ENABLED = False, zero LLM/AI APIs). On every settled check, it diagnoses what went right (WIN) or what went wrong (FAIL) by inspecting bit-lane shifts, updates SKILLS.md with explicit win/fail rules, and composes complete, structured articles from learned modular templates.
+Python
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Dict, List, Tuple
+TRADE_EXECUTION_ENABLED = False # Strictly non-trading
+@dataclass
+class ForensicCase:
+case_id: int
+ts_ms: int
+country: str
+window_tier: str
+passed: bool # True = WIN, False = FAIL
+pred_move: float
+actual_move: float
+signed_error: float
+pre_bin64: str
+post_bin64: str
+xor_bits_flipped: int
+dominant_lane: str # Which 64-bit lane drove the win or caused the miss
+diagnosis: str # Exact explanation of what went right or wrong
+score_after: float
+punishment_delta: float
+class PaperOrchestraForensicWriter:
+"""Deterministic multi-agent forensic reviewer, SKILLS.md generator,
+and classical-ML template article writer. Zero AI/LLM, never trades.
+"""
+Code
+LANE_NAMES: List[Tuple[str, int, int]] = [
+    ("RVOL_LANE", 56, 0xFF),
+    ("ZSCORE_LANE", 48, 0xFF),
+    ("TREND_LANE", 40, 0xFF),
+    ("NEWS_PRESSURE_LANE", 32, 0xFF),
+    ("STANCE_MOMENTUM_LANE", 24, 0xFF),
+    ("SWARM_SCORE_LANE", 16, 0xFF),
+]
+
+# Modular article templates ranked by classical ML weights (no LLM)
+INTRO_TEMPLATES: List[str] = [
+    (
+        "INTELLIGENCE REPORT [{country} | {window}]: System score holds at {score:.2f} "
+        "({win_rate:.1f}% win rate across {total_cases} audited horizons) under 64-bit state {pre_bin64}."
+    ),
+    (
+        "WORLD & TELEMETRY BRIEF [{country} | {window}]: Multi-layer swarm locks stance {stance_label} "
+        "with RVOL {rvol:.2f}x and external pressure {news:.2f}; latest audit result: {latest_outcome}."
+    ),
+    (
+        "ADAPTIVE RESEARCH DISPATCH [{country} | {window}]: Post-settlement review recorded {wins} wins "
+        "and {fails} fails; active binary key {pre_bin64} guides next-move projection {pred_pct:+.3f}%."
+    ),
+]
+
+WIN_SECTION_TEMPLATES: List[str] = [
+    (
+        "WHAT WENT RIGHT (WIN #{case_id}): Predicted {pred_pct:+.3f}% vs. realized {actual_pct:+.3f}% "
+        "(error {err_pct:+.3f}% within tolerance). {diagnosis} — reinforced {dominant_lane} weights."
+    ),
+    (
+        "VERIFIED HIT (WIN #{case_id}): 64-bit state {pre_bin64} held steady ({xor_flips} bit flips). "
+        "{diagnosis} — promoted pattern into persistent binary memory."
+    ),
+]
+
+FAIL_SECTION_TEMPLATES: List[str] = [
+    (
+        "WHAT WENT WRONG (FAIL #{case_id}): Projected {pred_pct:+.3f}% but market moved {actual_pct:+.3f}% "
+        "(error {err_pct:+.3f}%). {diagnosis} — subtracted {punishment:.3f} score points and re-weighted {dominant_lane}."
+    ),
+    (
+        "FORENSIC MISS AUDIT (FAIL #{case_id}): {xor_flips} bits flipped in 64-bit register ({dominant_lane}). "
+        "{diagnosis} — accelerated adaptation step size and logged guard rule to SKILLS.md."
+    ),
+]
+
+OUTLOOK_TEMPLATES: List[str] = [
+    (
+        "NEXT-MOVE SYNTHESIS: With {fails_last_8}/8 recent failures (rollback threshold: 8/8), "
+        "the swarm projects {pred_pct:+.3f}% over the {window} horizon while execution remains permanently locked off."
+    ),
+    (
+        "CALIBRATED OUTLOOK: Momentum-locked stance ({stance_label}) filters micro-noise; "
+        "next checkpoint saves directly to .bin vault after settlement."
+    ),
+]
+
+def __init__(self, out_dir: Path = Path("./orchestra_memory"), epsilon: float = 0.004):
+    self.out_dir = out_dir
+    self.out_dir.mkdir(exist_ok=True)
+    self.skills_path = self.out_dir / "SKILLS.md"
+    self.paper_path = self.out_dir / "adaptive_research_paper.md"
+    self.epsilon = epsilon
+
+    self.cases: List[ForensicCase] = []
+    self.wins: int = 0
+    self.fails: int = 0
+    self.lane_win_counts: Dict[str, int] = {name: 0 for name, _, _ in self.LANE_NAMES}
+    self.lane_fail_counts: Dict[str, int] = {name: 0 for name, _, _ in self.LANE_NAMES}
+
+    # Classical ML selector weights for template groups
+    self.intro_w = [0.4, 0.35, 0.25]
+    self.win_w = [0.55, 0.45]
+    self.fail_w = [0.60, 0.40]
+    self.outlook_w = [0.50, 0.50]
+
+def _diagnose_bit_lanes(self, pre_word64: int, post_word64: int, passed: bool, signed_err: float) -> Tuple[str, str]:
+    xor_word = pre_word64 ^ post_word64
+    max_shift = -1
+    dominant_lane = "RVOL_LANE"
+
+    for name, shift, mask in self.LANE_NAMES:
+        pre_val = (pre_word64 >> shift) & mask
+        post_val = (post_word64 >> shift) & mask
+        delta = abs(post_val - pre_val)
+        if delta > max_shift:
+            max_shift = delta
+            dominant_lane = name
+
+    if passed:
+        diag = (
+            f"{dominant_lane} stayed aligned across the horizon (lane delta={max_shift}/255, "
+            f"total XOR flips={xor_word.bit_count()}/64), confirming true directional follow-through"
+        )
+    else:
+        direction_note = "over-predicted upside" if signed_err > 0 else "under-estimated downside/shock"
+        diag = (
+            f"{dominant_lane} shifted unexpectedly by {max_shift}/255 ({xor_word.bit_count()}/64 XOR bit flips) "
+            f"and {direction_note}"
+        )
+    return dominant_lane, diag
+
+def review_settled_prediction(
+    self,
+    ts_ms: int,
+    country: str,
+    window_tier: str,
+    pred_move: float,
+    actual_move: float,
+    pre_word64: int,
+    post_word64: int,
+    score_after: float,
+    punishment_delta: float,
+) -> ForensicCase:
+    if TRADE_EXECUTION_ENABLED:
+        raise RuntimeError("Trading is permanently disabled.")
+
+    signed_err = pred_move - actual_move
+    passed = abs(signed_err) <= self.epsilon
+    dominant_lane, diagnosis = self._diagnose_bit_lanes(pre_word64, post_word64, passed, signed_err)
+
+    if passed:
+        self.wins += 1
+        self.lane_win_counts[dominant_lane] += 1
+    else:
+        self.fails += 1
+        self.lane_fail_counts[dominant_lane] += 1
+
+    case = ForensicCase(
+        case_id=len(self.cases) + 1,
+        ts_ms=ts_ms,
+        country=country,
+        window_tier=window_tier,
+        passed=passed,
+        pred_move=pred_move,
+        actual_move=actual_move,
+        signed_error=signed_err,
+        pre_bin64=f"{pre_word64:064b}",
+        post_bin64=f"{post_word64:064b}",
+        xor_bits_flipped=(pre_word64 ^ post_word64).bit_count(),
+        dominant_lane=dominant_lane,
+        diagnosis=diagnosis,
+        score_after=score_after,
+        punishment_delta=punishment_delta,
+    )
+    self.cases.append(case)
+    if len(self.cases) > 200:
+        self.cases.pop(0)
+
+    # Update classical ML template selector weights based on win vs. fail
+    reward = 0.04 if passed else -0.04
+    self.intro_w[0] = max(0.05, self.intro_w[0] + reward)
+    self.intro_w[2] = max(0.05, self.intro_w[2] - reward)
+
+    return case
+
+def write_skills_and_paper(self, rollbacks: int, active_bin64: str) -> None:
+    total = max(1, self.wins + self.fails)
+    win_rate = (self.wins / total) * 100.0
+
+    recent_wins = [c for c in self.cases if c.passed][-5:]
+    recent_fails = [c for c in self.cases if not c.passed][-5:]
+
+    win_lines = "\n".join(
+        f"- **WIN #{c.case_id}** (`{c.country}`, `{c.window_tier}`): {c.diagnosis} (err `{c.signed_error*100:+.3f}%`)."
+        for c in recent_wins
+    ) or "- No verified wins logged yet."
+
+    fail_lines = "\n".join(
+        f"- **FAIL #{c.case_id}** (`{c.country}`, `{c.window_tier}`): {c.diagnosis} "
+        f"(err `{c.signed_error*100:+.3f}%`, subtracted `{c.punishment_delta:.3f}` pts)."
+        for c in recent_fails
+    ) or "- No failures logged yet."
+
+    lane_summary = "\n".join(
+        f"- `{lane}`: {self.lane_win_counts[lane]} wins / {self.lane_fail_counts[lane]} fails"
+        for lane, _, _ in self.LANE_NAMES
+    )
+
+    skills_md = f"""# Learned Operational Skills & Win/Fail Guardrails (SKILLS.md)
+Execution Lock: TRADE_EXECUTION_ENABLED = {TRADE_EXECUTION_ENABLED} (strictly non-trading).
+Cumulative Record: {self.wins} Wins / {self.fails} Fails ({win_rate:.2f}% within ±{self.epsilon*100:.3f}% tolerance).
+8-Failure Rollbacks Triggered: {rollbacks}.
+Latest 64-Bit State Register: {active_bin64}.
+Bit-Lane Reliability Attribution
+{lane_summary}
+What Went Right (Recent Verified Wins)
+{win_lines}
+What Went Wrong (Recent Audited Failures & Self-Punishments)
+{fail_lines}
+Active Adaptation Rules
+Stance Hysteresis: Hold active directional stance across micro-ticks unless momentum-smoothed prediction crosses entry/exit deadbands.
+8-Task Rollback Guard: If 8 consecutive settled horizons fail tolerance, restore agent_best.bin immediately and reset stale momentum.
+Self-Authored Article Feedback: Publish forensic win/fail briefs back into the country-ranked feed every 5 seconds.
+"""
+self.skills_path.write_text(skills_md, encoding="utf-8")
+Code
+paper_md = f"""# Self-Adapting Multi-Layer Swarm & 64-Bit Forensic Telemetry Report
+1. Empirical Summary
+Across {self.wins + self.fails} settled prediction horizons, the non-trading swarm achieved a {win_rate:.2f}% accuracy rate within ±{self.epsilon*100:.3f}%, executing {rollbacks} automatic rollbacks to best binary checkpoints.
+2. Forensic Win Analysis (What Went Right)
+{win_lines}
+3. Forensic Failure Analysis (What Went Wrong)
+{fail_lines}
+4. Lane-Level Attribution Table
+{lane_summary}
+"""
+self.paper_path.write_text(paper_md, encoding="utf-8")
+Code
+def compose_article(
+    self,
+    country: str,
+    window_tier: str,
+    rvol: float,
+    news_sev: float,
+    pred_move: float,
+    stance: int,
+    score: float,
+    pre_bin64: str,
+    fails_last_8: int,
+) -> Dict[str, str]:
+    if TRADE_EXECUTION_ENABLED:
+        raise RuntimeError("Trading is permanently disabled.")
+
+    total_cases = self.wins + self.fails
+    win_rate = (self.wins / max(1, total_cases)) * 100.0
+    stance_label = {1: "BULLISH/ESCALATION (+1)", -1: "BEARISH/CONTRACTION (-1)"}.get(stance, "NEUTRAL/HOLD (0)")
+
+    latest_win = next((c for c in reversed(self.cases) if c.passed), None)
+    latest_fail = next((c for c in reversed(self.cases) if not c.passed), None)
+    latest_outcome = (
+        "WIN" if (self.cases and self.cases[-1].passed) else ("FAIL" if self.cases else "INITIALIZING")
+    )
+
+    intro_idx = max(range(len(self.intro_w)), key=lambda i: self.intro_w[i])
+    win_idx = max(range(len(self.win_w)), key=lambda i: self.win_w[i])
+    fail_idx = max(range(len(self.fail_w)), key=lambda i: self.fail_w[i])
+    out_idx = max(range(len(self.outlook_w)), key=lambda i: self.outlook_w[i])
+
+    shared = {
+        "country": country,
+        "window": window_tier,
+        "score": score,
+        "win_rate": win_rate,
+        "total_cases": total_cases,
+        "pre_bin64": pre_bin64,
+        "stance_label": stance_label,
+        "rvol": rvol,
+        "news": news_sev,
+        "latest_outcome": latest_outcome,
+        "wins": self.wins,
+        "fails": self.fails,
+        "pred_pct": pred_move * 100.0,
+        "fails_last_8": fails_last_8,
+    }
+
+    intro_p = self.INTRO_TEMPLATES[intro_idx].format(**shared)
+
+    if latest_win:
+        win_p = self.WIN_SECTION_TEMPLATES[win_idx].format(
+            case_id=latest_win.case_id,
+            pred_pct=latest_win.pred_move * 100.0,
+            actual_pct=latest_win.actual_move * 100.0,
+            err_pct=latest_win.signed_error * 100.0,
+            diagnosis=latest_win.diagnosis,
+            dominant_lane=latest_win.dominant_lane,
+            pre_bin64=latest_win.pre_bin64,
+            xor_flips=latest_win.xor_bits_flipped,
+        )
+    else:
+        win_p = "WHAT WENT RIGHT: Awaiting first settled win within tolerance band."
+
+    if latest_fail:
+        fail_p = self.FAIL_SECTION_TEMPLATES[fail_idx].format(
+            case_id=latest_fail.case_id,
+            pred_pct=latest_fail.pred_move * 100.0,
+            actual_pct=latest_fail.actual_move * 100.0,
+            err_pct=latest_fail.signed_error * 100.0,
+            diagnosis=latest_fail.diagnosis,
+            punishment=latest_fail.punishment_delta,
+            dominant_lane=latest_fail.dominant_lane,
+            xor_flips=latest_fail.xor_bits_flipped,
+        )
+    else:
+        fail_p = "WHAT WENT WRONG: Zero misses recorded in current audit buffer."
+
+    outlook_p = self.OUTLOOK_TEMPLATES[out_idx].format(**shared)
+
+    headline = (
+        f"FORENSIC BRIEF [{country} | {window_tier}]: {stance_label} | "
+        f"Proj {pred_move*100:+.3f}% | Score {score:.2f} ({latest_outcome})"
+    )
+    full_article = f"{intro_p}\n\n{win_p}\n\n{fail_p}\n\n{outlook_p}"
+
+    return {
+        "headline": headline,
+        "article_body": full_article,
+        "skills_file": str(self.skills_path),
+        "paper_file": str(self.paper_path),
+    }
+How Everything Locks Together in One Loop
+Before Prediction: Encode all live sources (RVOL, Z-Score, Trend, Country News Pressure, Stance, Swarm Score, Window Tier) into the 64-bit binary word and save it in the pending task + .bin vault.
+After Settlement (review_settled_prediction): Compute pre_word64 ^ post_word64 to pinpoint which exact 64-bit lane caused a WIN or FAIL, subtract punishment points on failures, and trigger the 8-failure rollback to agent_best.bin if all 8 of the last 8 tasks failed.
+Self-Updating Memory & Articles (write_skills_and_paper + compose_article): Every win/fail updates SKILLS.md and adaptive_research_paper.md, and the classical-ML template writer generates a fresh forensic article that feeds straight back into your 5-second country-filtered importance ranker—with zero AI/LLM calls and zero trading.
+also make it write its own news so it can also integrate the graph in tradingview and etc sources and etc etc to be most likely true and make its own news and predictions and etc current state of the world and etc, also add pages of articles

@@ -1,0 +1,179 @@
+<Window x:Class="NextMovesDesktop.MainWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="Next Moves — Native Desktop Intelligence"
+        Height="860" Width="1340" MinHeight="680" MinWidth="1020"
+        Background="#F6F5F0"
+        WindowStartupLocation="CenterScreen"
+        FontFamily="{StaticResource SansFont}">
+  <Grid Margin="18">
+    <!-- Pretrain / Native Loading Overlay (Zero articles shown until ready) -->
+    <Border x:Name="PretrainOverlay"
+            CornerRadius="18" Background="#FFFFFF" BorderBrush="#DCDAD2" BorderThickness="1"
+            Padding="36" MaxWidth="560" VerticalAlignment="Center" HorizontalAlignment="Center"
+            Visibility="Visible">
+      <StackPanel>
+        <TextBlock Text="Next Moves" FontFamily="{StaticResource DisplayFont}"
+                   FontSize="32" FontWeight="SemiBold" Foreground="#121212" />
+        <TextBlock x:Name="PretrainStatusText"
+                   Text="Initializing 9-Node Swarm, Rust/C Core &amp; SQLite Offline Store..."
+                   FontSize="13" Foreground="#5A5A5A" Margin="0,8,0,0" TextWrapping="Wrap" />
+        <Border Height="8" CornerRadius="4" Background="#EDE9FE" Margin="0,18,0,0">
+          <Border x:Name="PretrainProgressFill" Height="8" CornerRadius="4"
+                  Background="#6D28D9" HorizontalAlignment="Left" Width="90" />
+        </Border>
+        <TextBlock x:Name="PretrainSubText"
+                   Text="Articles unlock only after real pretraining &amp; sweet-spot calibration finish."
+                   FontSize="11" Foreground="#737373" Margin="0,12,0,0" TextWrapping="Wrap" />
+        <Button x:Name="RetryPretrainBtn" Content="Retry Pretrain"
+                Visibility="Collapsed" Margin="0,16,0,0" Padding="14,8"
+                Background="#121212" Foreground="#FFFFFF" BorderThickness="0"
+                HorizontalAlignment="Left" Cursor="Hand" Click="RetryPretrainBtn_Click" />
+      </StackPanel>
+    </Border>
+
+    <!-- Main Native App Shell -->
+    <Border x:Name="MainShell" Visibility="Collapsed"
+            CornerRadius="18" Background="#FFFFFF" BorderBrush="#E5E5E5" BorderThickness="1" Padding="24">
+      <Grid>
+        <Grid.RowDefinitions>
+          <RowDefinition Height="Auto" />
+          <RowDefinition Height="Auto" />
+          <RowDefinition Height="*" />
+        </Grid.RowDefinitions>
+
+        <!-- Masthead -->
+        <DockPanel Grid.Row="0" LastChildFill="False" Margin="0,0,0,14">
+          <StackPanel DockPanel.Dock="Left">
+            <TextBlock Text="Next Moves" FontFamily="{StaticResource DisplayFont}"
+                       FontSize="30" FontWeight="SemiBold" Foreground="#121212" />
+            <TextBlock x:Name="MastheadSubtitle"
+                       Text="Native Desktop · 9-Node Swarm · Trade Execution Locked Off"
+                       FontSize="11" Foreground="#5A5A5A" Margin="0,2,0,0" />
+          </StackPanel>
+
+          <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
+            <ComboBox x:Name="CountryCombo" Width="170" Margin="0,0,10,0" Padding="8,5"
+                      SelectionChanged="CountryCombo_SelectionChanged" />
+            <Button x:Name="OfflineToggleBtn" Content="Live Online" Padding="12,6" Margin="0,0,10,0"
+                    Background="#FAF9F6" BorderBrush="#D4D4D4" BorderThickness="1"
+                    Cursor="Hand" Click="OfflineToggleBtn_Click" />
+            <Button x:Name="RefreshNowBtn" Content="Refresh" Padding="12,6"
+                    Background="#121212" Foreground="#FFFFFF" BorderThickness="0"
+                    Cursor="Hand" Click="RefreshNowBtn_Click" />
+          </StackPanel>
+        </DockPanel>
+
+        <!-- Search, Filters & 3-Tier Swarm Summary -->
+        <Border Grid.Row="1" CornerRadius="12" Background="#FAF9F6" BorderBrush="#E5E5E5" BorderThickness="1"
+                Padding="12" Margin="0,0,0,14">
+          <Grid>
+            <Grid.RowDefinitions>
+              <RowDefinition Height="Auto" />
+              <RowDefinition Height="Auto" />
+            </Grid.RowDefinitions>
+            <WrapPanel Grid.Row="0" Orientation="Horizontal" VerticalAlignment="Center">
+              <TextBox x:Name="SearchBox" Width="280" Padding="8,5" Margin="0,0,10,0"
+                       TextChanged="FilterChanged" ToolTip="Search headlines, bodies, or sources" />
+              <ComboBox x:Name="KindFilterCombo" Width="165" Margin="0,0,10,0" Padding="8,5"
+                        SelectionChanged="FilterChanged">
+                <ComboBoxItem Content="All Dispatches" IsSelected="True" Tag="ALL" />
+                <ComboBoxItem Content="AI Predictions Only" Tag="AI_PREDICTION" />
+                <ComboBoxItem Content="Unconfirmed Wires Only" Tag="UNCONFIRMED_WIRE" />
+              </ComboBox>
+              <ComboBox x:Name="LikelihoodFilterCombo" Width="140" Margin="0,0,10,0" Padding="8,5"
+                        SelectionChanged="FilterChanged">
+                <ComboBoxItem Content="Any Likelihood" IsSelected="True" Tag="0" />
+                <ComboBoxItem Content=">= 50% Likely" Tag="50" />
+                <ComboBoxItem Content=">= 65% Likely" Tag="65" />
+              </ComboBox>
+              <TextBlock x:Name="SwarmSummaryText" VerticalAlignment="Center"
+                         FontFamily="{StaticResource MonoFont}" FontSize="11" Foreground="#5B21B6"
+                         Text="Swarm: 9 nodes · Subswarm: 0 tickers" />
+            </WrapPanel>
+
+            <TextBlock x:Name="SubSubSwarmText" Grid.Row="1" Margin="0,8,0,0"
+                       FontFamily="{StaticResource MonoFont}" FontSize="11" Foreground="#5A5A5A"
+                       Text="Sub-Sub-Swarm Relations: scanning..." TextTrimming="CharacterEllipsis" />
+          </Grid>
+        </Border>
+
+        <!-- Split View: Ranked Articles List (Left) + Native Article Reader & Chart (Right) -->
+        <Grid Grid.Row="2">
+          <Grid.ColumnDefinitions>
+            <ColumnDefinition Width="460" />
+            <ColumnDefinition Width="16" />
+            <ColumnDefinition Width="*" />
+          </Grid.ColumnDefinitions>
+
+          <ListBox x:Name="ArticlesList" Grid.Column="0" BorderBrush="#E5E5E5" BorderThickness="1"
+                   Background="#FAF9F6" Padding="6" ScrollViewer.HorizontalScrollBarVisibility="Disabled"
+                   SelectionChanged="ArticlesList_SelectionChanged">
+            <ListBox.ItemTemplate>
+              <DataTemplate>
+                <Border CornerRadius="10" Background="#FFFFFF" BorderBrush="#E5E5E5" BorderThickness="1"
+                        Padding="12" Margin="0,0,0,8">
+                  <StackPanel>
+                    <DockPanel LastChildFill="False">
+                      <TextBlock DockPanel.Dock="Left" Text="{Binding RankSectionLabel}"
+                                 FontSize="10" FontWeight="SemiBold" Foreground="#5A5A5A" />
+                      <Border DockPanel.Dock="Right" CornerRadius="10" Background="#FAF5FF"
+                              BorderBrush="#DDD6FE" BorderThickness="1" Padding="6,2">
+                        <TextBlock Text="{Binding LikelihoodLabel}" FontSize="10"
+                                   FontWeight="SemiBold" Foreground="#5B21B6" />
+                      </Border>
+                    </DockPanel>
+                    <TextBlock Text="{Binding Headline}" FontFamily="{StaticResource DisplayFont}"
+                               FontSize="15" FontWeight="SemiBold" Foreground="#121212"
+                               TextWrapping="Wrap" Margin="0,6,0,4" />
+                    <TextBlock Text="{Binding Deck}" FontFamily="{StaticResource SerifFont}"
+                               FontSize="12" Foreground="#4A4A4A" TextWrapping="Wrap" MaxHeight="44" />
+                  </StackPanel>
+                </Border>
+              </DataTemplate>
+            </ListBox.ItemTemplate>
+          </ListBox>
+
+          <Border Grid.Column="2" CornerRadius="14" Background="#FFFFFF" BorderBrush="#E5E5E5"
+                  BorderThickness="1" Padding="24">
+            <ScrollViewer VerticalScrollBarVisibility="Auto">
+              <StackPanel x:Name="ReaderPanel">
+                <TextBlock x:Name="ReaderSection" Text="Select a dispatch"
+                           FontSize="11" Foreground="#5A5A5A" />
+                <TextBlock x:Name="ReaderHeadline" FontFamily="{StaticResource DisplayFont}"
+                           FontSize="26" FontWeight="SemiBold" Foreground="#121212"
+                           TextWrapping="Wrap" Margin="0,8,0,8" />
+                <TextBlock x:Name="ReaderDeck" FontFamily="{StaticResource SerifFont}"
+                           FontSize="15" FontStyle="Italic" Foreground="#404040"
+                           TextWrapping="Wrap" Margin="0,0,0,12" />
+                <Border CornerRadius="10" Background="#FAF5FF" BorderBrush="#DDD6FE" BorderThickness="1"
+                        Padding="10" Margin="0,0,0,14">
+                  <TextBlock x:Name="ReaderMetaBanner" FontSize="12" Foreground="#4C1D95" TextWrapping="Wrap" />
+                </Border>
+
+                <!-- Native Subswarm RVOL Bar Chart -->
+                <Border CornerRadius="10" Background="#FAF9F6" BorderBrush="#E5E5E5" BorderThickness="1"
+                        Padding="12" Margin="0,0,0,16">
+                  <StackPanel>
+                    <TextBlock Text="Subswarm RVOL &amp; Native Telemetry" FontSize="11"
+                               FontWeight="SemiBold" Foreground="#121212" Margin="0,0,0,8" />
+                    <Canvas x:Name="RvolChartCanvas" Height="90" />
+                  </StackPanel>
+                </Border>
+
+                <TextBlock x:Name="ReaderBody" FontFamily="{StaticResource SerifFont}"
+                           FontSize="14" LineHeight="24" Foreground="#1A1A1A" TextWrapping="Wrap" />
+
+                <Expander Header="Collapsible Sources &amp; Provenance" Margin="0,18,0,0"
+                          FontSize="12" Foreground="#5A5A5A">
+                  <TextBlock x:Name="ReaderSources" FontFamily="{StaticResource MonoFont}"
+                             FontSize="11" Foreground="#4A4A4A" TextWrapping="Wrap" Margin="0,8,0,0" />
+                </Expander>
+              </StackPanel>
+            </ScrollViewer>
+          </Border>
+        </Grid>
+      </Grid>
+    </Border>
+  </Grid>
+</Window>

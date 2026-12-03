@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" role="img" aria-label="Next Moves Crest">
+  <rect width="512" height="512" rx="64" fill="#1D3557" />
+  <rect x="28" y="28" width="456" height="456" rx="44" fill="none" stroke="#DED8CA" stroke-width="8" />
+  <text x="256" y="295" text-anchor="middle" font-family="Georgia, 'Times New Roman', serif" font-weight="700" font-size="210" fill="#FAF8F3" letter-spacing="-8">NM</text>
+  <line x1="116" y1="352" x2="396" y2="352" stroke="#FAF8F3" stroke-width="10" stroke-linecap="round" />
+  <circle cx="256" cy="118" r="14" fill="#FAF8F3" />
+</svg>

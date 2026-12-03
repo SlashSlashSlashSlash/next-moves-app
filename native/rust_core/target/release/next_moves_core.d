@@ -1,0 +1,1 @@
+C:\Users\acer\Downloads\Next-moves-main\Next-moves-main\native\rust_core\target\release\next_moves_core.exe: C:\Users\acer\Downloads\Next-moves-main\Next-moves-main\native\c_core\c_kernel.c C:\Users\acer\Downloads\Next-moves-main\Next-moves-main\native\rust_core\build.rs C:\Users\acer\Downloads\Next-moves-main\Next-moves-main\native\rust_core\src\main.rs

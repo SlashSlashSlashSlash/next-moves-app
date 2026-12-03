@@ -1,0 +1,61 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "sqlite"
+  url      = "file:../agent_memory/next_moves_offline.db"
+}
+
+model Meta {
+  key         String @id
+  value       String
+  updatedAtMs Int    @map("updated_at_ms")
+
+  @@map("meta")
+}
+
+model Article {
+  id                String  @id
+  country           String
+  articleKind       String  @map("article_kind")
+  topic             String
+  section           String
+  headline          String
+  deck              String
+  bodyJson          String  @map("body_json")
+  likelihoodPct     Float   @map("likelihood_pct")
+  importanceScore   Float   @map("importance_score")
+  importanceRank    Int     @map("importance_rank")
+  expectedDate      String? @map("expected_date")
+  expectedTimeRange String? @map("expected_time_range")
+  sourcesJson       String  @map("sources_json")
+  updatedAtMs       Int     @map("updated_at_ms")
+
+  @@map("articles")
+}
+
+model RvolTicker {
+  symbol         String @id
+  baseAsset      String @map("base_asset")
+  lastPrice      Float  @map("last_price")
+  priceChangePct Float  @map("price_change_pct")
+  rvol           Float
+  zScore         Float  @map("z_score")
+  regime         String
+  updatedAtMs    Int    @map("updated_at_ms")
+
+  @@map("rvol_tickers")
+}
+
+model TickerRelation {
+  pairKey      String @id @map("pair_key")
+  sourceSymbol String @map("source_symbol")
+  targetSymbol String @map("target_symbol")
+  returnCorr   Float  @map("return_corr")
+  cosineSim    Float  @map("cosine_sim")
+  relationType String @map("relation_type")
+  updatedAtMs  Int    @map("updated_at_ms")
+
+  @@map("ticker_relations")
+}
